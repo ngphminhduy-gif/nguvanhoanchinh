@@ -1,0 +1,308 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Helpers
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidLiveState(data) {
+      return data.keys().hasAll(['slide', 'blackout', 'round1Open', 'round2Open', 'groupName', 'classSize', 'publicUrl', 'updatedAt'])
+        && data.keys().hasOnly([
+          'slide', 'step', 'highlight', 'blackout', 'round1Open', 'round2Open',
+          'surveyStatus', 'closesAt', 'pausedRemainingMs',
+          'soundEnabled', 'soundVolume', 'soundTestAt', 'muteInRehearsal',
+          'groupName', 'classSize', 'publicUrl', 'rehearsalMode',
+          'round1ClearedAt', 'round2ClearedAt',
+          'laserActive', 'laserX', 'laserY',
+          'videoPlaying', 'videoTimeSec', 'videoAnchorMs', 'videoCommandSeq', 'videoVolume', 'videoMuted',
+          'updatedAt'
+        ])
+        && data.slide is int && data.slide >= 1 && data.slide <= 20
+        && (!('step' in data) || (data.step is int && data.step >= 0 && data.step <= 10))
+        && (!('highlight' in data) || (data.highlight is int && data.highlight >= 0 && data.highlight <= 5))
+        && data.blackout is bool
+        && data.round1Open is bool
+        && data.round2Open is bool
+        && (!('surveyStatus' in data) || data.surveyStatus in ['idle', 'running', 'paused', 'closed'])
+        && (!('closesAt' in data) || data.closesAt is timestamp)
+        && (!('pausedRemainingMs' in data) || (data.pausedRemainingMs is number && data.pausedRemainingMs >= 0 && data.pausedRemainingMs <= 3600000))
+        && (!('soundEnabled' in data) || data.soundEnabled is bool)
+        && (!('soundVolume' in data) || (data.soundVolume is number && data.soundVolume >= 0 && data.soundVolume <= 100))
+        && (!('soundTestAt' in data) || (data.soundTestAt is number && data.soundTestAt >= 0))
+        && (!('muteInRehearsal' in data) || data.muteInRehearsal is bool)
+        && data.groupName is string && data.groupName.size() <= 120
+        && data.classSize is number && data.classSize >= 1 && data.classSize <= 500
+        && data.publicUrl is string && data.publicUrl.size() <= 500
+        && (!('rehearsalMode' in data) || data.rehearsalMode is bool)
+        && (!('round1ClearedAt' in data) || (data.round1ClearedAt is number && data.round1ClearedAt >= 0))
+        && (!('round2ClearedAt' in data) || (data.round2ClearedAt is number && data.round2ClearedAt >= 0))
+        && (!('laserActive' in data) || data.laserActive is bool)
+        && (!('laserX' in data) || (data.laserX is number && data.laserX >= 0 && data.laserX <= 1))
+        && (!('laserY' in data) || (data.laserY is number && data.laserY >= 0 && data.laserY <= 1))
+        && (!('videoPlaying' in data) || data.videoPlaying is bool)
+        && (!('videoTimeSec' in data) || (data.videoTimeSec is number && data.videoTimeSec >= 0 && data.videoTimeSec <= 7200))
+        && (!('videoAnchorMs' in data) || (data.videoAnchorMs is number && data.videoAnchorMs >= 0))
+        && (!('videoCommandSeq' in data) || (data.videoCommandSeq is int && data.videoCommandSeq >= 0 && data.videoCommandSeq <= 10000000))
+        && (!('videoVolume' in data) || (data.videoVolume is number && data.videoVolume >= 0 && data.videoVolume <= 100))
+        && (!('videoMuted' in data) || data.videoMuted is bool)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidLiveOverrides(data) {
+      return data.keys().hasAll(['slidesJson', 'updatedAt'])
+        && data.keys().hasOnly(['slidesJson', 'groupName', 'updatedAt'])
+        && data.slidesJson is string && data.slidesJson.size() <= 300000
+        && (!('groupName' in data) || (data.groupName is string && data.groupName.size() <= 80))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidProjectorPresence(data) {
+      return data.keys().hasAll(['audioUnlocked', 'updatedAt'])
+        && data.keys().hasOnly(['audioUnlocked', 'videoAudioBlocked', 'updatedAt'])
+        && data.audioUnlocked is bool
+        && (!('videoAudioBlocked' in data) || data.videoAudioBlocked is bool)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidTimeSync(data) {
+      return data.keys().hasAll(['ts'])
+        && data.keys().hasOnly(['ts'])
+        && data.ts == request.time;
+    }
+
+    function isAllowedAssetSlot(slotId) {
+      return slotId is string
+        && (slotId.matches('^slide(1[0-2]|[1-9])_(hero|main|f[2-4])$')
+          || slotId.matches('^slide_member_([1-9]|1[0-2])$'));
+    }
+
+    function isValidImageTransform(t) {
+      return t is map
+        && t.keys().hasOnly(['offsetX', 'offsetY', 'zoom', 'fit', 'radius', 'rotateDeg'])
+        && (!('offsetX' in t) || (t.offsetX is number && t.offsetX >= -50 && t.offsetX <= 50))
+        && (!('offsetY' in t) || (t.offsetY is number && t.offsetY >= -50 && t.offsetY <= 50))
+        && (!('zoom' in t) || (t.zoom is number && t.zoom >= 1 && t.zoom <= 2.5))
+        && (!('fit' in t) || t.fit in ['cover', 'contain'])
+        && (!('radius' in t) || t.radius in ['none', 'md', 'full'])
+        && (!('rotateDeg' in t) || t.rotateDeg in [0, 90, 180, 270]);
+    }
+
+    function isValidAsset(data, slotId) {
+      return data.keys().hasAll(['slotId', 'dataUrl', 'caption', 'updatedAt'])
+        && data.keys().hasOnly(['slotId', 'dataUrl', 'caption', 'transform', 'updatedAt'])
+        && data.slotId is string && data.slotId == slotId
+        && data.dataUrl is string && data.dataUrl.size() <= 950000
+        && data.caption is string && data.caption.size() <= 300
+        && (!('transform' in data) || isValidImageTransform(data.transform))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidConfigState(data) {
+      return data.keys().hasAll(['round1Open', 'round2Open'])
+        && data.keys().hasOnly(['round1Open', 'round2Open', 'round1ClearedAt', 'round2ClearedAt', 'updatedAt'])
+        && data.round1Open is bool
+        && data.round2Open is bool
+        && (!('round1ClearedAt' in data) || (data.round1ClearedAt is number && data.round1ClearedAt >= 0))
+        && (!('round2ClearedAt' in data) || (data.round2ClearedAt is number && data.round2ClearedAt >= 0))
+        && (!('updatedAt' in data) || data.updatedAt == request.time);
+    }
+
+    function isValidRound1Answers(answers) {
+      return answers is map
+        && answers.keys().hasAll(['hours', 'culture', 'view'])
+        && answers.keys().hasOnly(['hours', 'culture', 'view'])
+        && answers.hours in ['lt1', '1to3', '3to5', 'gt5']
+        && answers.culture in ['often', 'sometimes', 'rarely', 'never']
+        && answers.view in ['booster', 'barrier', 'depends'];
+    }
+
+    function isValidRound2Answers(answers) {
+      return answers is map
+        && answers.keys().hasAll(['actions'])
+        && answers.keys().hasOnly(['actions'])
+        && answers.actions is list
+        && answers.actions.size() >= 1
+        && answers.actions.size() <= 4
+        && answers.actions[0] is string
+        && answers.actions.hasOnly(['follow', 'share', 'vietnamese', 'reduce']);
+    }
+
+    function isValidAnswers(round, answers) {
+      return (round == 1 && isValidRound1Answers(answers))
+        || (round == 2 && isValidRound2Answers(answers));
+    }
+
+    function isValidRealResponse(data) {
+      return data.keys().hasAll(['round', 'answers', 'createdAt'])
+        && data.keys().hasOnly(['round', 'answers', 'createdAt', 'fake'])
+        && (data.round == 1 || data.round == 2)
+        && (!('fake' in data) || data.fake == false)
+        && data.createdAt == request.time
+        && isValidAnswers(data.round, data.answers);
+    }
+
+    function isValidFakeResponse(data) {
+      return data.keys().hasAll(['round', 'answers', 'createdAt', 'fake'])
+        && data.keys().hasOnly(['round', 'answers', 'createdAt', 'fake'])
+        && (data.round == 1 || data.round == 2)
+        && data.fake == true
+        && data.createdAt == request.time
+        && isValidAnswers(data.round, data.answers);
+    }
+
+    // Enforce open status & 15-second grace window after closesAt (early close clears closesAt -> blocked immediately)
+    function isSurveyAcceptingWrites() {
+      let livePath = /databases/$(database)/documents/live/state;
+      let hasState = exists(livePath);
+      let st = get(livePath).data;
+      let hasClosesAt = hasState && ('closesAt' in st) && (st.closesAt is timestamp);
+      let withinDeadline = !hasClosesAt || request.time <= st.closesAt + duration.value(15, 's');
+      let inGraceAfterClose = hasClosesAt
+        && ('surveyStatus' in st)
+        && st.surveyStatus == 'closed'
+        && request.time <= st.closesAt + duration.value(15, 's');
+      return hasState && (
+        (st.round1Open == true && withinDeadline)
+        || (incoming().round == 2 && st.round2Open == true && withinDeadline)
+        || inGraceAfterClose
+      );
+    }
+
+    // Live presentation state (live/state), slide overrides (live/overrides), & projector presence (live/projector)
+    match /live/{liveId} {
+      allow get: if isValidId(liveId) && (liveId == 'state' || liveId == 'overrides' || liveId == 'projector');
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(liveId)
+        && (
+          (liveId == 'state' && isValidLiveState(incoming()))
+          || (liveId == 'overrides' && isValidLiveOverrides(incoming()))
+          || (liveId == 'projector' && isValidProjectorPresence(incoming()))
+        );
+      allow update: if isSignedIn()
+        && isValidId(liveId)
+        && (
+          (
+            liveId == 'state'
+            && isValidLiveState(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'slide', 'step', 'highlight', 'blackout', 'round1Open', 'round2Open',
+              'surveyStatus', 'closesAt', 'pausedRemainingMs',
+              'soundEnabled', 'soundVolume', 'soundTestAt', 'muteInRehearsal',
+              'groupName', 'classSize', 'publicUrl', 'rehearsalMode',
+              'round1ClearedAt', 'round2ClearedAt',
+              'laserActive', 'laserX', 'laserY',
+              'videoPlaying', 'videoTimeSec', 'videoAnchorMs', 'videoCommandSeq', 'videoVolume', 'videoMuted',
+              'updatedAt'
+            ])
+          )
+          || (
+            liveId == 'overrides'
+            && isValidLiveOverrides(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['slidesJson', 'groupName', 'updatedAt'])
+          )
+          || (
+            liveId == 'projector'
+            && isValidProjectorPresence(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['audioUnlocked', 'videoAudioBlocked', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Per-device server timestamp probe (timeSync/{uid})
+    match /timeSync/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidTimeSync(incoming());
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidTimeSync(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['ts']);
+      allow delete: if false;
+    }
+
+    // Shared compressed slide assets (assets/{slotId})
+    match /assets/{slotId} {
+      allow get: if isValidId(slotId) && isAllowedAssetSlot(slotId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(slotId)
+        && isAllowedAssetSlot(slotId)
+        && isValidAsset(incoming(), slotId);
+      allow update: if isSignedIn()
+        && isValidId(slotId)
+        && isAllowedAssetSlot(slotId)
+        && isValidAsset(incoming(), slotId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['slotId', 'dataUrl', 'caption', 'transform', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(slotId) && isAllowedAssetSlot(slotId);
+    }
+
+    // Config collection (config/state)
+    match /config/{configId} {
+      allow get: if isValidId(configId) && configId == 'state';
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(configId)
+        && configId == 'state'
+        && isValidConfigState(incoming());
+      allow update: if isSignedIn()
+        && isValidId(configId)
+        && configId == 'state'
+        && isValidConfigState(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'round1Open',
+          'round2Open',
+          'round1ClearedAt',
+          'round2ClearedAt',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Anonymous classroom responses
+    match /responses/{responseId} {
+      allow get: if isValidId(responseId);
+      allow list: if resource.data.round in [1, 2];
+      allow create: if isSignedIn()
+        && isValidId(responseId)
+        && (
+          (
+            responseId == (string(incoming().round) + '_' + request.auth.uid)
+            && isValidRealResponse(incoming())
+            && isSurveyAcceptingWrites()
+          )
+          || (
+            responseId.matches('^fake_[12]_[a-zA-Z0-9_\\-]+$')
+            && isValidFakeResponse(incoming())
+          )
+        );
+      allow update: if false;
+      allow delete: if isSignedIn()
+        && isValidId(responseId)
+        && existing().fake == true;
+    }
+  }
+}
